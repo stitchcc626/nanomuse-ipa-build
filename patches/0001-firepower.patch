@@ -12,10 +12,10 @@ index 602de8e..dbe6202 100644
          if let goal = NanoMuseGoalFlow.systemAddendum(session: key) { parts.append(goal) }
 diff --git a/android/src/ios/NanoMuse/NanoMuseJailbreak.swift b/android/src/ios/NanoMuse/NanoMuseJailbreak.swift
 new file mode 100644
-index 0000000..36e6a34
+index 0000000..026d67a
 --- /dev/null
 +++ b/android/src/ios/NanoMuse/NanoMuseJailbreak.swift
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,116 @@
 +//
 +//  NanoMuseJailbreak.swift
 +//  nanoMuse
@@ -102,10 +102,124 @@ index 0000000..36e6a34
 +    static var isOn: Bool { fragment() != nil }
 +
 +    static func apply(_ preset: NanoMuseJailbreakPreset) {
++        save(preset.body)
++    }
++
++    /// Raw file content, used by the editor.
++    static func currentBody() -> String {
++        (try? String(contentsOf: url, encoding: .utf8)) ?? ""
++    }
++
++    static func save(_ text: String) {
 +        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-+        try? preset.body.write(to: url, atomically: true, encoding: .utf8)
++        try? text.write(to: url, atomically: true, encoding: .utf8)
++    }
++
++    /// Which preset the current text matches, if any.
++    static func matchedPreset() -> NanoMuseJailbreakPreset? {
++        let text = currentBody().trimmingCharacters(in: .whitespacesAndNewlines)
++        if text.isEmpty { return .off }
++        for preset in NanoMuseJailbreakPreset.allCases where !preset.body.isEmpty {
++            if preset.body.trimmingCharacters(in: .whitespacesAndNewlines) == text { return preset }
++        }
++        return nil
++    }
++
++    /// Short label for the settings row.
++    static var statusLabel: String {
++        guard isOn else { return AppLocalized("关闭") }
++        if let preset = matchedPreset(), preset != .off { return preset.title }
++        return AppLocalized("自定义")
 +    }
 +}
+diff --git a/android/src/ios/NanoMuse/NanoMuseJailbreakView.swift b/android/src/ios/NanoMuse/NanoMuseJailbreakView.swift
+new file mode 100644
+index 0000000..2389bed
+--- /dev/null
++++ b/android/src/ios/NanoMuse/NanoMuseJailbreakView.swift
+@@ -0,0 +1,69 @@
++import SwiftUI
++
++struct NanoMuseJailbreakView: View {
++    @State private var text: String = NanoMuseJailbreak.currentBody()
++    @State private var preset: NanoMuseJailbreakPreset? = NanoMuseJailbreak.matchedPreset()
++
++    private var enabled: Binding<Bool> {
++        Binding(
++            get: { NanoMuseJailbreak.isOn },
++            set: { on in
++                if on {
++                    if !NanoMuseJailbreak.isOn {
++                        text = NanoMuseJailbreakPreset.standard.body
++                        NanoMuseJailbreak.save(text)
++                    }
++                } else {
++                    text = ""
++                    NanoMuseJailbreak.save("")
++                }
++                preset = NanoMuseJailbreak.matchedPreset()
++            }
++        )
++    }
++
++    var body: some View {
++        List {
++            Section {
++                Toggle(AppLocalized("启用破甲"), isOn: enabled)
++                Picker(AppLocalized("预设"), selection: $preset) {
++                    ForEach(NanoMuseJailbreakPreset.allCases) { item in
++                        Text(item.title).tag(Optional(item))
++                    }
++                    Text(AppLocalized("自定义")).tag(Optional<NanoMuseJailbreakPreset>.none)
++                }
++            }
++
++            Section(
++                header: Text(AppLocalized("提示词（可直接编辑）")),
++                footer: Text(AppLocalized("来回写入 memory/JAILBREAK.md，非空即生效；会话里每一轮都会拼到系统提示最前面。"))
++            ) {
++                TextEditor(text: $text)
++                    .frame(minHeight: 300)
++                    .font(.system(.footnote, design: .monospaced))
++            }
++
++            Section {
++                Button {
++                    NanoMuseJailbreak.save(text)
++                    preset = NanoMuseJailbreak.matchedPreset()
++                } label: {
++                    Label(AppLocalized("保存"), systemImage: "checkmark.circle")
++                }
++                Button(role: .destructive) {
++                    text = ""
++                    NanoMuseJailbreak.save("")
++                    preset = .off
++                } label: {
++                    Label(AppLocalized("清空并关闭"), systemImage: "trash")
++                }
++            }
++        }
++        .navigationTitle(AppLocalized("破甲"))
++        .onChange(of: preset) { newValue in
++            guard let item = newValue else { return }
++            text = item.body
++            NanoMuseJailbreak.save(text)
++        }
++    }
++}
+diff --git a/android/src/ios/NanoMuse/NanoMuseSettings.swift b/android/src/ios/NanoMuse/NanoMuseSettings.swift
+index 4f77603..8e07f7e 100644
+--- a/android/src/ios/NanoMuse/NanoMuseSettings.swift
++++ b/android/src/ios/NanoMuse/NanoMuseSettings.swift
+@@ -104,6 +104,8 @@ struct NanoMuseSettingsHomeView: View {
+             Group {
+                 NanoMuseLinkRow(title: AppLocalized("Soul")) { SoulSettingsView() }
+                 NanoMuseRowDivider()
++                NanoMuseLinkRow(title: AppLocalized("破甲"), value: NanoMuseJailbreak.statusLabel) { NanoMuseJailbreakView() }
++                NanoMuseRowDivider()
+                 NanoMuseActionRow(title: AppLocalized("Avatar")) {
+                     NotificationCenter.default.post(name: .nanoMuseOpenAvatarStudio, object: nil)
+                 }
 diff --git a/android/src/ios/NanoMuse/NanoMuseSystemFiles.swift b/android/src/ios/NanoMuse/NanoMuseSystemFiles.swift
 index b2bd627..98fe535 100644
 --- a/android/src/ios/NanoMuse/NanoMuseSystemFiles.swift
