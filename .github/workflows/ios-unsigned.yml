@@ -121,10 +121,9 @@ jobs:
           zip -qry nanoMuse-unsigned.ipa Payload
           ls -lh nanoMuse-unsigned.ipa
           shasum -a 256 nanoMuse-unsigned.ipa | tee nanoMuse-unsigned.ipa.sha256
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
-          echo "--- 大小构成"
-          du -sh "$APP" "$APP"/* 2>/dev/null | sort -h | tail -12
+          python3 -c 'import plistlib;d=plistlib.load(open("Payload/Minis.app/Info.plist","rb"));print({k:d.get(k) for k in ("CFBundleIdentifier","CFBundleShortVersionString","CFBundleVersion","MinimumOSVersion")})' || echo "plist inspect skipped"
+          echo "--- top level"
+          ls -1 Payload/Minis.app | head -20
 
       - name: Publish release
         working-directory: src/android/src/ios/build
