@@ -27,6 +27,11 @@ jobs:
     env:
       GO_VERSION: "1.25"
     steps:
+      - name: Checkout build recipe
+        uses: actions/checkout@v4
+        with:
+          path: recipe
+
       - name: Checkout upstream
         run: |
           set -euo pipefail
@@ -36,6 +41,15 @@ jobs:
           cd src
           echo "rev=$(git rev-parse HEAD:android/deps/ish)" >> "$GITHUB_OUTPUT"
         id: clone
+
+      - name: Apply local patches
+        run: |
+          shopt -s nullglob
+          for p in "$GITHUB_WORKSPACE"/recipe/patches/*.patch; do
+            echo "== applying $p"
+            git -C "$GITHUB_WORKSPACE/src" apply --whitespace=nowarn --verbose "$p"
+          done
+          git -C "$GITHUB_WORKSPACE/src" diff --stat | tail -5
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
