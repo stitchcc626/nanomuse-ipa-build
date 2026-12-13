@@ -1,0 +1,162 @@
+name: unsigned-ipa
+
+# Build nanoMuse's iOS app (android/src/ios) from upstream source into an UNSIGNED .ipa.
+# No Apple certificate is involved, so the archive is produced with code signing disabled and
+# the entitlements stripped; re-sign it with your own certificate (Sideloadly / Xcode /
+# AltStore) before installing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "upstream branch or tag"
+        default: main
+
+concurrency:
+  group: unsigned-ipa
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: deps · archive · package
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      GO_VERSION: "1.25"
+    steps:
+      - name: Checkout upstream
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${{ inputs.upstream_ref }}" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/nano-muse/nanoMuse.git src
+          cd src
+          echo "rev=$(git rev-parse HEAD:android/deps/ish)" >> "$GITHUB_OUTPUT"
+        id: clone
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: src/android/deps/rclone-mobile/go.sum
+
+      - name: Homebrew packages
+        run: brew install ninja meson llvm lld libarchive pkg-config
+
+      - name: Build-time configuration
+        working-directory: src/android/src/ios
+        run: cp Configs/ProviderCustomization.xcconfig.example Configs/ProviderCustomization.xcconfig
+
+      - name: Free disk
+        run: |
+          df -h /
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          sudo rm -rf ~/Library/Developer/Xcode/DerivedData/* || true
+          df -h /
+
+      - name: Native dependency cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/android/deps/libs
+            src/android/deps/include
+            src/android/deps/resources
+            src/android/deps/frameworks
+            src/android/deps/lame-build
+          key: ios-deps-${{ runner.os }}-${{ steps.clone.outputs.rev }}-${{ hashFiles('src/android/deps/*.sh', 'src/android/deps/ffmpeg-patch/**', 'src/android/deps/rclone-mobile/**') }}
+
+      - name: Native dependencies (LAME → FFmpeg → iSH → Alpine rootfs → rclone)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        working-directory: src/android
+        run: |
+          set -euo pipefail
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+          df -h /
+
+      - name: Archive (unsigned)
+        working-directory: src/android/src/ios
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          set -o pipefail
+          xcodebuild \
+            -project Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/nanoMuse.xcarchive" \
+            -resultBundlePath "$PWD/build/result.xcresult" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            archive 2>&1 | tee build/archive.log | grep -E "error:|warning: .*(ignored|unavailable)|BUILD (SUCCEEDED|FAILED)" || true
+          tail -5 build/archive.log
+          test -d "build/nanoMuse.xcarchive/Products/Applications/Minis.app"
+
+      - name: Package IPA
+        working-directory: src/android/src/ios
+        run: |
+          set -euo pipefail
+          APP="build/nanoMuse.xcarchive/Products/Applications/Minis.app"
+          rm -rf build/Payload && mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry nanoMuse-unsigned.ipa Payload
+          ls -lh nanoMuse-unsigned.ipa
+          shasum -a 256 nanoMuse-unsigned.ipa | tee nanoMuse-unsigned.ipa.sha256
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
+          echo "--- 大小构成"
+          du -sh "$APP" "$APP"/* 2>/dev/null | sort -h | tail -12
+
+      - name: Publish release
+        working-directory: src/android/src/ios/build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="build-${{ github.run_number }}"
+          {
+            echo "nanoMuse iOS · unsigned build"
+            echo ""
+            echo "upstream: nano-muse/nanoMuse @ ${{ inputs.upstream_ref }}"
+            echo "commit-ish: $(cd "$GITHUB_WORKSPACE/src" && git rev-parse --short HEAD)"
+            echo "build number: ${{ github.run_number }}"
+            echo ""
+            echo "Unsigned archive produced with CODE_SIGNING_ALLOWED=NO and entitlements stripped."
+            echo "Re-sign with your own Apple certificate before installing."
+          } > notes.md
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "nanoMuse unsigned $TAG" \
+            --notes-file notes.md \
+            nanoMuse-unsigned.ipa nanoMuse-unsigned.ipa.sha256 \
+            || { gh release upload "$TAG" nanoMuse-unsigned.ipa --repo "$GITHUB_REPOSITORY" --clobber; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-unsigned-${{ github.run_number }}
+          path: |
+            src/android/src/ios/build/*.ipa
+            src/android/src/ios/build/*.sha256
+            src/android/src/ios/build/archive.log
+          retention-days: 7
+          if-no-files-found: warn
